@@ -1,0 +1,84 @@
+# Prometheus Configuration for Kubernetes Monitoring
+# Install with: helm install prometheus prometheus-community/prometheus -f prometheus-values.yaml
+
+# Server configuration - Main Prometheus instance
+server:
+  # Persistent storage disabled for local development
+  persistentVolume:
+    enabled: false
+  
+  # Resource allocation for Prometheus server
+  resources:
+    limits:
+      cpu: 500m        # Maximum CPU usage
+      memory: 512Mi    # Maximum memory usage
+    requests:
+      cpu: 250m        # Guaranteed CPU
+      memory: 256Mi    # Guaranteed memory
+  
+  # Data retention period
+  retention: "7d"
+  
+  # Enable service monitor for custom metrics
+  serviceMonitorSelector: {}
+  serviceMonitorNamespaceSelector: {}
+
+# Alertmanager - Disabled for development/demo
+alertmanager:
+  enabled: false  # No alerts needed for demo purposes
+
+# Pushgateway - Disabled (used for batch jobs)
+pushgateway:
+  enabled: false
+
+# Node Exporter - Collects hardware and OS metrics
+nodeExporter:
+  enabled: true  # Monitors node-level metrics (CPU, memory, disk, network)
+
+# Kube State Metrics - Collects Kubernetes resource state
+kubeStateMetrics:
+  enabled: true  # Monitors K8s objects status (deployments, pods, nodes)
+
+# Scrape configuration
+serverFiles:
+  prometheus.yml:
+    scrape_configs:
+      # Scrape Kubernetes API server
+      - job_name: 'kubernetes-apiservers'
+        kubernetes_sd_configs:
+          - role: endpoints
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+            action: keep
+            regex: default;kubernetes;https
+
+      # Scrape Kubernetes nodes
+      - job_name: 'kubernetes-nodes'
+        kubernetes_sd_configs:
+          - role: node
+        scheme: https
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+
+      # Scrape Kubernetes pods
+      - job_name: 'kubernetes-pods'
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: true
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__

@@ -1,0 +1,222 @@
+# ============================================================================
+# GRAFANA CONFIGURATION - Kubernetes Monitoring Dashboard
+# ============================================================================
+# Install with: helm install grafana grafana/grafana -f grafana-values.yaml
+# Documentation: https://github.com/grafana/helm-charts/tree/main/charts/grafana
+# ============================================================================
+
+# ============================================================================
+# ADMIN CREDENTIALS
+# ============================================================================
+# Default login credentials for Grafana UI
+# WARNING: Change these in production!
+adminUser: admin
+adminPassword: admin123  # Change in production!
+
+# ============================================================================
+# PERSISTENCE - Data Storage
+# ============================================================================
+# Store dashboards, users, and settings across pod restarts
+# Disabled for development to keep the demo clean
+persistence:
+  enabled: false  # Disabled for development (dashboards reset on restart)
+  size: 5Gi
+  storageClassName: standard
+  # In production, enable this to persist:
+  #   - Custom dashboards
+  #   - User preferences
+  #   - Alert configurations
+
+# ============================================================================
+# RESOURCE ALLOCATION
+# ============================================================================
+# Define CPU and memory limits for Grafana pod
+resources:
+  requests:
+    memory: "256Mi"  # Guaranteed memory (minimum needed)
+    cpu: "100m"      # Guaranteed CPU (0.1 cores)
+  limits:
+    memory: "512Mi"  # Maximum memory allowed (2x request for bursts)
+    cpu: "500m"      # Maximum CPU allowed (0.5 cores)
+
+# ============================================================================
+# SERVICE CONFIGURATION
+# ============================================================================
+# How to expose Grafana to external traffic
+service:
+  type: LoadBalancer  # Creates external IP (Minikube tunnels this with `minikube service`)
+  port: 80            # External port (what users connect to)
+  targetPort: 3000    # Internal Grafana port (inside the container)
+
+# ============================================================================
+# DATA SOURCES - Where Grafana Gets Metrics From
+# ============================================================================
+# Automatically configure Prometheus as the default data source
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+    - name: Prometheus
+      type: prometheus
+      url: http://prometheus-server  # Prometheus service name in Kubernetes
+      access: proxy                   # Grafana queries on behalf of users
+      isDefault: true                 # Make this the default data source
+      editable: true                  # Users can modify this data source
+      jsonData:
+        timeInterval: "30s"           # Default scrape interval
+        queryTimeout: "60s"           # Query timeout
+
+# ============================================================================
+# DASHBOARD PROVIDERS - Where to Load Dashboards From
+# ============================================================================
+# Configure where Grafana should look for dashboard files
+dashboardProviders:
+  dashboardproviders.yaml:
+    apiVersion: 1
+    providers:
+    - name: 'default'
+      orgId: 1
+      folder: ''                      # Root folder (no subfolder)
+      type: file                      # Load from files on disk
+      disableDeletion: false          # Allow users to delete dashboards
+      editable: true                  # Allow users to edit dashboards
+      options:
+        path: /var/lib/grafana/dashboards/default
+
+# ============================================================================
+# PRE-INSTALLED COMMUNITY DASHBOARDS
+# ============================================================================
+# Automatically download popular Kubernetes monitoring dashboards
+# from https://grafana.com/grafana/dashboards/
+dashboards:
+  default:
+    # Kubernetes Cluster Monitoring (ID: 7249)
+    # Shows cluster-wide metrics: nodes, pods, CPU, memory
+    kubernetes-cluster:
+      gnetId: 7249     # Dashboard ID from grafana.com
+      revision: 1
+      datasource: Prometheus
+    
+    # Node Exporter Full (ID: 1860)
+    # Hardware-level metrics: CPU, memory, disk, network per node
+    node-exporter:
+      gnetId: 1860
+      revision: 27
+      datasource: Prometheus
+    
+    # Kubernetes Pod Monitoring (ID: 6417)
+    # Per-pod metrics: CPU, memory, network, restarts
+    kubernetes-pods:
+      gnetId: 6417
+      revision: 1
+      datasource: Prometheus
+    
+    # Kubernetes Deployment Metrics (ID: 8588)
+    # Deployment-level metrics: replicas, availability, rollouts
+    kubernetes-deployment:
+      gnetId: 8588
+      revision: 1
+      datasource: Prometheus
+
+# ============================================================================
+# GRAFANA PLUGINS
+# ============================================================================
+# Install additional visualization panels and data sources
+# IMPORTANT: This is the ONLY place where plugins should be defined
+plugins:
+  - grafana-piechart-panel           # Pie chart visualizations
+  - grafana-worldmap-panel           # Geographic world map
+  - grafana-clock-panel              # Clock panel for dashboards
+  - grafana-simple-json-datasource   # Simple JSON API data source
+
+# ============================================================================
+# ENVIRONMENT VARIABLES (COMMENTED OUT - CAUSES CONFLICT WITH 'plugins')
+# ============================================================================
+# ⚠️  WARNING: This section is DISABLED because it conflicts with 'plugins:' above
+# ⚠️  Helm automatically converts 'plugins:' to GF_INSTALL_PLUGINS env variable
+# ⚠️  Having both causes: "CreateContainerConfigError: duplicate env variable"
+#
+# Custom Grafana server configuration via environment variables
+# env:
+#   GF_SERVER_ROOT_URL: "http://localhost:3000"
+#   GF_SECURITY_ADMIN_PASSWORD: admin123
+#   # GF_INSTALL_PLUGINS is REMOVED - handled by 'plugins' section above
+#   
+#   # Additional useful environment variables:
+#   GF_ANALYTICS_REPORTING_ENABLED: "false"     # Disable analytics
+#   GF_ANALYTICS_CHECK_FOR_UPDATES: "false"     # Disable update checks
+#   GF_LOG_LEVEL: "info"                        # Logging level (debug, info, warn, error)
+#   GF_USERS_ALLOW_SIGN_UP: "false"             # Disable user self-registration
+
+# ============================================================================
+# SMTP CONFIGURATION (Optional)
+# ============================================================================
+# Email alerts for dashboard notifications
+smtp:
+  enabled: false
+  # Uncomment and configure for production email alerts:
+  # host: smtp.gmail.com:587
+  # user: your-email@gmail.com
+  # password: your-app-password
+  # from_address: grafana@localhost
+  # from_name: Grafana
+
+# ============================================================================
+# HIGH AVAILABILITY
+# ============================================================================
+# Number of Grafana replicas for redundancy
+replicas: 1  # Single instance for development (increase to 2-3 in production)
+
+# ============================================================================
+# MONITORING - Prometheus Scraping
+# ============================================================================
+# Allow Prometheus to scrape Grafana's own metrics
+podAnnotations:
+  prometheus.io/scrape: "true"  # Enable Prometheus scraping
+  prometheus.io/port: "3000"    # Port to scrape metrics from
+  prometheus.io/path: "/metrics" # Metrics endpoint
+
+# ============================================================================
+# SECURITY CONTEXT (Optional - Uncomment for production)
+# ============================================================================
+# Run Grafana with restricted permissions
+# securityContext:
+#   runAsNonRoot: true
+#   runAsUser: 472             # Grafana user ID
+#   fsGroup: 472               # Grafana group ID
+#   runAsGroup: 472
+
+# podSecurityContext:
+#   seccompProfile:
+#     type: RuntimeDefault
+
+# ============================================================================
+# INGRESS (Optional - Uncomment if using Ingress Controller)
+# ============================================================================
+# Expose Grafana via Ingress instead of LoadBalancer
+# ingress:
+#   enabled: true
+#   ingressClassName: nginx
+#   hosts:
+#     - grafana.local
+#   tls:
+#     - secretName: grafana-tls
+#       hosts:
+#         - grafana.local
+
+# ============================================================================
+# AFFINITY (Optional - Uncomment for production)
+# ============================================================================
+# Spread Grafana pods across different nodes for HA
+# affinity:
+#   podAntiAffinity:
+#     preferredDuringSchedulingIgnoredDuringExecution:
+#     - weight: 100
+#       podAffinityTerm:
+#         labelSelector:
+#           matchExpressions:
+#           - key: app.kubernetes.io/name
+#             operator: In
+#             values:
+#             - grafana
+#         topologyKey: kubernetes.io/hostname

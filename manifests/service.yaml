@@ -1,0 +1,226 @@
+# ============================================================================
+# KUBERNETES SERVICES - Production Network Configuration
+# ============================================================================
+# Author: Jonathan Reyes
+# Description: Dual-service setup:
+#   1. LoadBalancer: External traffic (HTTP)
+#   2. ClusterIP: Internal metrics (Prometheus)
+# ============================================================================
+
+# ============================================================================
+# SERVICE 1: LoadBalancer - External HTTP Traffic
+# ============================================================================
+# Routes external traffic to React application pods
+# In Minikube: Creates tunnel via `minikube service react-app-service`
+# In Cloud (AWS/GCP/Azure): Creates actual load balancer with public IP
+# ============================================================================
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: react-app-service
+  labels:
+    app: react-app
+    component: frontend
+  annotations:
+    # Cloud provider annotations (examples)
+    # AWS:
+    # service.beta.kubernetes.io/aws-load-balancer-type: "nlb"
+    # service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: "true"
+    # service.beta.kubernetes.io/aws-load-balancer-backend-protocol: "http"
+    
+    # GCP:
+    # cloud.google.com/load-balancer-type: "Internal"
+    # cloud.google.com/neg: '{"ingress": true}'
+    
+    # Azure:
+    # service.beta.kubernetes.io/azure-load-balancer-internal: "false"
+    
+    # Prometheus scraping (service-level metrics)
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "80"
+    
+spec:
+  type: LoadBalancer
+  
+  # ============================================================================
+  # SESSION AFFINITY (Optional)
+  # ============================================================================
+  # Sticky sessions: route same client to same pod
+  # sessionAffinity: ClientIP
+  # sessionAffinityConfig:
+  #   clientIP:
+  #     timeoutSeconds: 10800  # 3 hours
+  
+  # ============================================================================
+  # EXTERNAL TRAFFIC POLICY
+  # ============================================================================
+  # Local: Preserves source IP, better performance, uneven load distribution
+  # Cluster: No source IP preservation, even load distribution (default)
+  externalTrafficPolicy: Cluster
+  
+  # ============================================================================
+  # LOAD BALANCER CONFIGURATION
+  # ============================================================================
+  # Specify allowed source IP ranges (security)
+  # loadBalancerSourceRanges:
+  # - "203.0.113.0/24"      # Office IP range
+  # - "198.51.100.0/24"     # VPN IP range
+  
+  # External IP (if using on-prem or specific cloud setup)
+  # externalIPs:
+  # - "192.168.1.100"
+  
+  # Health check node port (for cloud load balancers)
+  # healthCheckNodePort: 32000
+  
+  # ============================================================================
+  # PORTS CONFIGURATION
+  # ============================================================================
+  ports:
+  - name: http                # Named port for better readability
+    protocol: TCP
+    port: 80                  # External port (what clients connect to)
+    targetPort: http          # Maps to container port named "http" (80)
+    # nodePort: 30080         # Optional: specific NodePort (30000-32767)
+  
+  # Additional ports (examples)
+  # - name: https
+  #   protocol: TCP
+  #   port: 443
+  #   targetPort: https
+  
+  # ============================================================================
+  # POD SELECTOR
+  # ============================================================================
+  # Routes traffic to pods matching these labels
+  selector:
+    app: react-app
+    component: frontend
+  
+  # ============================================================================
+  # IP FAMILY POLICY
+  # ============================================================================
+  # IPv4 only (default)
+  ipFamilyPolicy: SingleStack
+  ipFamilies:
+  - IPv4
+  
+  # Dual-stack (IPv4 + IPv6)
+  # ipFamilyPolicy: PreferDualStack
+  # ipFamilies:
+  # - IPv4
+  # - IPv6
+
+---
+# ============================================================================
+# SERVICE 2: ClusterIP - Internal Metrics (Prometheus)
+# ============================================================================
+# Internal-only service for Prometheus to scrape application metrics
+# Not accessible from outside the cluster (security)
+# ============================================================================
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: react-app-metrics
+  labels:
+    app: react-app
+    component: frontend
+    metrics: prometheus
+  annotations:
+    # Prometheus ServiceMonitor configuration
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9090"
+    prometheus.io/path: "/metrics"
+    prometheus.io/scheme: "http"
+    
+spec:
+  type: ClusterIP              # Internal service only (not exposed externally)
+  
+  # ============================================================================
+  # CLUSTER IP CONFIGURATION
+  # ============================================================================
+  # None: Headless service (returns pod IPs directly)
+  # clusterIP: None
+  
+  # Specific IP (rare, usually auto-assigned)
+  # clusterIP: "10.96.0.100"
+  
+  # ============================================================================
+  # PORTS CONFIGURATION
+  # ============================================================================
+  ports:
+  - name: metrics              # Named port for Prometheus
+    protocol: TCP
+    port: 9090                 # Service port
+    targetPort: 9090           # Container metrics port
+    # For nginx-prometheus-exporter sidecar:
+    # targetPort: metrics
+  
+  # ============================================================================
+  # POD SELECTOR
+  # ============================================================================
+  selector:
+    app: react-app
+    component: frontend
+  
+  # ============================================================================
+  # SESSION AFFINITY
+  # ============================================================================
+  # Not needed for metrics scraping
+  sessionAffinity: None
+
+---
+# ============================================================================
+# HEADLESS SERVICE (Optional) - For StatefulSets or Direct Pod Access
+# ============================================================================
+# Returns individual pod IPs instead of load-balanced service IP
+# Useful for peer-to-peer communication or StatefulSets
+# ============================================================================
+
+# apiVersion: v1
+# kind: Service
+# metadata:
+#   name: react-app-headless
+#   labels:
+#     app: react-app
+#     component: frontend
+# spec:
+#   type: ClusterIP
+#   clusterIP: None            # Makes it headless
+#   ports:
+#   - name: http
+#     protocol: TCP
+#     port: 80
+#     targetPort: http
+#   selector:
+#     app: react-app
+#     component: frontend
+#   publishNotReadyAddresses: false  # Only return ready pods
+
+---
+# ============================================================================
+# SERVICE MONITOR (Optional) - For Prometheus Operator
+# ============================================================================
+# Automatically configures Prometheus to scrape this service
+# Requires Prometheus Operator to be installed
+# ============================================================================
+
+# apiVersion: monitoring.coreos.com/v1
+# kind: ServiceMonitor
+# metadata:
+#   name: react-app-monitor
+#   labels:
+#     app: react-app
+#     release: prometheus
+# spec:
+#   selector:
+#     matchLabels:
+#       app: react-app
+#       metrics: prometheus
+#   endpoints:
+#   - port: metrics
+#     interval: 30s
+#     path: /metrics
+#     scheme: http
