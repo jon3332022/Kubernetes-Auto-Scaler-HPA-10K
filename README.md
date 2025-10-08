@@ -167,7 +167,7 @@ docker --version
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/kubernetes-auto-scaler.git
+git clone https://github.com/jon3332022/kubernetes-auto-scaler.git
 cd kubernetes-auto-scaler
 ```
 

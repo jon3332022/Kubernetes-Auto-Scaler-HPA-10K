@@ -1,84 +1,346 @@
-# Prometheus Configuration for Kubernetes Monitoring
-# Install with: helm install prometheus prometheus-community/prometheus -f prometheus-values.yaml
+# ============================================================================
+# PROMETHEUS: Advanced Production Configuration
+# ============================================================================
+# Author: Jonathan Reyes
+# Features:
+#   - Custom scrape configs for React app
+#   - ServiceMonitor for automatic discovery
+#   - Recording rules for HPA optimization
+#   - Alerting rules for proactive monitoring
+# ============================================================================
 
-# Server configuration - Main Prometheus instance
 server:
-  # Persistent storage disabled for local development
-  persistentVolume:
-    enabled: false
-  
-  # Resource allocation for Prometheus server
+  # ============================================================================
+  # RESOURCE ALLOCATION
+  # ============================================================================
   resources:
-    limits:
-      cpu: 500m        # Maximum CPU usage
-      memory: 512Mi    # Maximum memory usage
     requests:
-      cpu: 250m        # Guaranteed CPU
-      memory: 256Mi    # Guaranteed memory
-  
-  # Data retention period
-  retention: "7d"
-  
-  # Enable service monitor for custom metrics
-  serviceMonitorSelector: {}
-  serviceMonitorNamespaceSelector: {}
+      cpu: 500m              # Increased for rule evaluation
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
 
-# Alertmanager - Disabled for development/demo
+  # ============================================================================
+  # DATA RETENTION & STORAGE
+  # ============================================================================
+  retention: "15d"           # Keep 15 days of metrics
+  
+  persistentVolume:
+    enabled: true
+    size: 10Gi               # Persistent storage for metrics
+    storageClass: "standard"
+
+  # ============================================================================
+  # GLOBAL SCRAPE CONFIGURATION
+  # ============================================================================
+  global:
+    scrape_interval: 15s     # Scrape every 15 seconds
+    scrape_timeout: 10s
+    evaluation_interval: 15s # Evaluate rules every 15s
+    
+    external_labels:
+      cluster: 'minikube'
+      environment: 'local'
+      project: 'auto-scaler'
+
+  # ============================================================================
+  # CUSTOM SCRAPE CONFIGS - React App Metrics
+  # ============================================================================
+  extraScrapeConfigs: |
+    # React App - Direct pod scraping
+    - job_name: 'react-app-pods'
+      kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+          - default
+      
+      relabel_configs:
+      # Only scrape pods with prometheus.io/scrape annotation
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: true
+      
+      # Use custom port from annotation
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port]
+        action: replace
+        target_label: __address__
+        regex: ([^:]+)(?::\d+)?;(\d+)
+        replacement: $1:$2
+      
+      # Use custom path from annotation
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+        action: replace
+        target_label: __metrics_path__
+        regex: (.+)
+      
+      # Add pod metadata as labels
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        target_label: app
+      - source_labels: [__meta_kubernetes_pod_label_version]
+        target_label: version
+
+    # Nginx Stub Status for detailed web server metrics
+    - job_name: 'nginx-metrics'
+      kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+          - default
+      
+      relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        action: keep
+        regex: react-app
+      
+      - source_labels: [__meta_kubernetes_pod_ip]
+        action: replace
+        target_label: __address__
+        regex: (.+)
+        replacement: $1:80
+      
+      - source_labels: []
+        target_label: __metrics_path__
+        replacement: /stub_status
+      
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+
+    # Kubernetes State Metrics (for HPA decisions)
+    - job_name: 'kube-state-metrics'
+      static_configs:
+      - targets: ['kube-state-metrics.kube-system.svc.cluster.local:8080']
+
+  # ============================================================================
+  # RECORDING RULES - Pre-calculated Metrics for HPA
+  # ============================================================================
+  serverFiles:
+    recording_rules.yml:
+      groups:
+      # CPU Recording Rules
+      - name: cpu_recording_rules
+        interval: 30s
+        rules:
+        # Average CPU usage per pod (used by HPA)
+        - record: pod:cpu_usage:avg
+          expr: |
+            avg(rate(container_cpu_usage_seconds_total{
+              pod=~"react-app-.*",
+              container="react-app"
+            }[5m])) by (pod)
+        
+        # CPU utilization percentage
+        - record: pod:cpu_utilization:percent
+          expr: |
+            100 * (
+              rate(container_cpu_usage_seconds_total{
+                pod=~"react-app-.*",
+                container="react-app"
+              }[5m])
+              /
+              on(pod) group_left()
+              kube_pod_container_resource_requests{
+                resource="cpu",
+                pod=~"react-app-.*"
+              }
+            )
+        
+        # Cluster-wide CPU usage
+        - record: cluster:cpu_usage:avg
+          expr: avg(pod:cpu_usage:avg)
+
+      # Memory Recording Rules
+      - name: memory_recording_rules
+        interval: 30s
+        rules:
+        # Average memory usage per pod
+        - record: pod:memory_usage:bytes
+          expr: |
+            avg(container_memory_working_set_bytes{
+              pod=~"react-app-.*",
+              container="react-app"
+            }) by (pod)
+        
+        # Memory utilization percentage
+        - record: pod:memory_utilization:percent
+          expr: |
+            100 * (
+              container_memory_working_set_bytes{
+                pod=~"react-app-.*",
+                container="react-app"
+              }
+              /
+              on(pod) group_left()
+              kube_pod_container_resource_requests{
+                resource="memory",
+                pod=~"react-app-.*"
+              }
+            )
+
+      # HTTP Metrics (Nginx)
+      - name: http_recording_rules
+        interval: 15s
+        rules:
+        # Request rate per second
+        - record: nginx:requests:rate
+          expr: |
+            rate(nginx_http_requests_total{
+              pod=~"react-app-.*"
+            }[1m])
+        
+        # Error rate (4xx + 5xx)
+        - record: nginx:errors:rate
+          expr: |
+            rate(nginx_http_requests_total{
+              pod=~"react-app-.*",
+              status=~"4..|5.."
+            }[1m])
+        
+        # Success rate percentage
+        - record: nginx:success:percent
+          expr: |
+            100 * (
+              1 - (
+                rate(nginx_http_requests_total{
+                  pod=~"react-app-.*",
+                  status=~"4..|5.."
+                }[1m])
+                /
+                rate(nginx_http_requests_total{
+                  pod=~"react-app-.*"
+                }[1m])
+              )
+            )
+
+    # ============================================================================
+    # ALERTING RULES - Proactive Monitoring
+    # ============================================================================
+    alerting_rules.yml:
+      groups:
+      # High Resource Usage Alerts
+      - name: resource_alerts
+        interval: 30s
+        rules:
+        # CPU Alert
+        - alert: HighCPUUsage
+          expr: pod:cpu_utilization:percent > 80
+          for: 2m
+          labels:
+            severity: warning
+            component: react-app
+          annotations:
+            summary: "High CPU usage on {{ $labels.pod }}"
+            description: "Pod {{ $labels.pod }} CPU usage is {{ $value }}%"
+        
+        # Memory Alert
+        - alert: HighMemoryUsage
+          expr: pod:memory_utilization:percent > 85
+          for: 2m
+          labels:
+            severity: warning
+            component: react-app
+          annotations:
+            summary: "High memory usage on {{ $labels.pod }}"
+            description: "Pod {{ $labels.pod }} memory usage is {{ $value }}%"
+        
+        # HPA Max Replicas Reached
+        - alert: HPAMaxReplicasReached
+          expr: |
+            kube_horizontalpodautoscaler_status_current_replicas{
+              horizontalpodautoscaler="react-app-hpa"
+            } >= 
+            kube_horizontalpodautoscaler_spec_max_replicas{
+              horizontalpodautoscaler="react-app-hpa"
+            }
+          for: 5m
+          labels:
+            severity: critical
+            component: hpa
+          annotations:
+            summary: "HPA reached maximum replicas"
+            description: "Auto-scaler cannot scale beyond {{ $value }} pods"
+
+      # Application Health Alerts
+      - name: app_health_alerts
+        interval: 15s
+        rules:
+        # High Error Rate
+        - alert: HighErrorRate
+          expr: nginx:errors:rate > 10
+          for: 1m
+          labels:
+            severity: critical
+            component: react-app
+          annotations:
+            summary: "High error rate detected"
+            description: "Error rate is {{ $value }} errors/sec"
+        
+        # Pod Restart Loop
+        - alert: PodRestartLoop
+          expr: |
+            rate(kube_pod_container_status_restarts_total{
+              pod=~"react-app-.*"
+            }[15m]) > 0
+          for: 5m
+          labels:
+            severity: warning
+            component: react-app
+          annotations:
+            summary: "Pod {{ $labels.pod }} is restarting"
+            description: "Pod has restarted {{ $value }} times in 15 minutes"
+
+# ============================================================================
+# ALERTMANAGER - Notification Configuration (Optional)
+# ============================================================================
 alertmanager:
-  enabled: false  # No alerts needed for demo purposes
+  enabled: false  # Set to true for production
+  
+  # Uncomment for Slack/Email notifications
+  # config:
+  #   global:
+  #     slack_api_url: 'YOUR_SLACK_WEBHOOK_URL'
+  #   
+  #   route:
+  #     receiver: 'slack-notifications'
+  #     group_by: ['alertname', 'cluster', 'service']
+  #     group_wait: 10s
+  #     group_interval: 10s
+  #     repeat_interval: 12h
+  #   
+  #   receivers:
+  #   - name: 'slack-notifications'
+  #     slack_configs:
+  #     - channel: '#alerts'
+  #       title: 'Kubernetes Alert'
+  #       text: '{{ .CommonAnnotations.description }}'
 
-# Pushgateway - Disabled (used for batch jobs)
+# ============================================================================
+# KUBE-STATE-METRICS - Kubernetes Object Metrics
+# ============================================================================
+kubeStateMetrics:
+  enabled: true
+
+# ============================================================================
+# NODE EXPORTER - Host-level Metrics
+# ============================================================================
+nodeExporter:
+  enabled: true
+  
+  resources:
+    requests:
+      cpu: 100m
+      memory: 50Mi
+    limits:
+      cpu: 200m
+      memory: 100Mi
+
+# ============================================================================
+# PUSHGATEWAY - For Batch Job Metrics (Optional)
+# ============================================================================
 pushgateway:
   enabled: false
-
-# Node Exporter - Collects hardware and OS metrics
-nodeExporter:
-  enabled: true  # Monitors node-level metrics (CPU, memory, disk, network)
-
-# Kube State Metrics - Collects Kubernetes resource state
-kubeStateMetrics:
-  enabled: true  # Monitors K8s objects status (deployments, pods, nodes)
-
-# Scrape configuration
-serverFiles:
-  prometheus.yml:
-    scrape_configs:
-      # Scrape Kubernetes API server
-      - job_name: 'kubernetes-apiservers'
-        kubernetes_sd_configs:
-          - role: endpoints
-        scheme: https
-        tls_config:
-          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
-        relabel_configs:
-          - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
-            action: keep
-            regex: default;kubernetes;https
-
-      # Scrape Kubernetes nodes
-      - job_name: 'kubernetes-nodes'
-        kubernetes_sd_configs:
-          - role: node
-        scheme: https
-        tls_config:
-          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
-
-      # Scrape Kubernetes pods
-      - job_name: 'kubernetes-pods'
-        kubernetes_sd_configs:
-          - role: pod
-        relabel_configs:
-          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
-            action: keep
-            regex: true
-          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
-            action: replace
-            target_label: __metrics_path__
-            regex: (.+)
-          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
-            action: replace
-            regex: ([^:]+)(?::\d+)?;(\d+)
-            replacement: $1:$2
-            target_label: __address__
